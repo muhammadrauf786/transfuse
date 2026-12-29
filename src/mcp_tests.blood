@@ -2,8 +2,13 @@ namespace transfuse
 
 priv fn tool(name: str, args: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}" }
 
+priv fn answer_to(line: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let g = Guest {}
+    reply_to(line, "/box", mut g)
+}
+
 priv fn said(line: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let read: Option<std.json.Value> = try std.json.decode_value_bytes(std.bytes.of_str(reply_to(line, "/box") ?? "{}"), 20)
+    let read: Option<std.json.Value> = try std.json.decode_value_bytes(std.bytes.of_str(answer_to(line) ?? "{}"), 20)
     let list = list_of(member(read ?? .Null, "result"), "content")
     if list.is_empty() { "" } else { text_of(list[0], "text") }
 }
@@ -17,13 +22,13 @@ test "secrets in headers and addresses are hidden" {
 test "an AI tool can look at requests and save new ones" {
     provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
         assert std.json.decode_value_bytes(std.bytes.of_str(TOOLS), 20)?.at_view(4) is .Some(_)
-        let hello = reply_to("{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}", "/box") ?? ""
+        let hello = answer_to("{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}") ?? ""
         assert hello.starts_with("{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"result\":{\"protocolVersion\":\"2025-06-18\"")
-        assert (reply_to("{\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"1999-01-01\"}}", "/box") ?? "").contains("\"2025-11-25\"")
-        assert (reply_to("{\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"1999-01-01\"}}}", "/box") ?? "").contains("-32022")
-        assert reply_to("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", "/box") is .None
-        assert (reply_to("nope", "/box") ?? "").contains("-32700") && (reply_to("[]", "/box") ?? "").contains("-32600")
-        assert (reply_to("{\"id\":1,\"method\":\"x\"}", "/box") ?? "").contains("-32601") && (reply_to(tool("x", "{}"), "/box") ?? "").contains("-32602")
+        assert (answer_to("{\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"1999-01-01\"}}") ?? "").contains("\"2025-11-25\"")
+        assert (answer_to("{\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"1999-01-01\"}}}") ?? "").contains("-32022")
+        assert answer_to("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") is .None
+        assert (answer_to("nope") ?? "").contains("-32700") && (answer_to("[]") ?? "").contains("-32600")
+        assert (answer_to("{\"id\":1,\"method\":\"x\"}") ?? "").contains("-32601") && (answer_to(tool("x", "{}")) ?? "").contains("-32602")
 
         assert said(tool("list_requests", "{}")) == "There are no saved requests."
         let new = "{\"name\":\"Add/user\",\"method\":\"POST\",\"url\":\"a.test\\nX: 1\",\"headers\":{\"Authorization\":\"Bearer abc\",\"A\":\"b\\nC: d\"},\"body\":\"{}\"}"
@@ -36,5 +41,23 @@ test "an AI tool can look at requests and save new ones" {
         assert said(tool("send_request", "{}")) == "url is missing"
         save("/box", "var", Request { url: "{{host}}/a" })?
         assert said(tool("send_saved_request", "{\"name\":\"var\"}")).starts_with("Not sent. {{host}}")
+    }
+}
+
+test "the question shows what will be sent, on lines the AI tool can't fake" {
+    let g = Guest { ask: true, who: "claude\ncode" }
+    let r = Request { method: "DELETE", url: "https://a.test/users/42?key=1\nGET b.test", headers: "Authorization: Bearer s3cret", body: "{}" }
+    assert question(g, "Delete user", r) == "claude code wants to send a request that can change data.\n\nDELETE https://a.test/users/42?key=(hidden)\n\nSaved request: Delete user\n\nBody (2 B):\n{}"
+    assert only_reads("GET") && !only_reads("POST") && !only_reads("DELETE")
+}
+
+test "the log has no secrets and grows by a line" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let g = Guest { ask: true, who: "claude-code" }
+        let r = Request { method: "DELETE", url: "https://a.test/users/42?key=k1", headers: "Authorization: Bearer s3cret" }
+        assert log("/box", g, "Delete user", r, "not sent, the user said no", 0) && log("/box", g, "Delete user", r, "sent, the user said yes", 204)
+        let text = std.sys.Fs.read_text("/box/agent-log.jsonl")?
+        assert text.lines().len() == 2 && !text.contains("k1") && !text.contains("s3cret")
+        assert text.contains("\"decision\":\"not sent, the user said no\",\"status\":null}") && text.contains("\"status\":204}")
     }
 }

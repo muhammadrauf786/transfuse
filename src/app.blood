@@ -408,7 +408,7 @@ fn exchange(mut s: App, mut wire: Option<transfuse.Wire>) -> bool needs { std.sy
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
         if std.sys.Env.arg(0) == .Some("mcp") {
-            let ended: Option<()> = try transfuse.serve(folder())
+            let ended: Option<()> = try transfuse.serve(folder(), std.sys.Env.arg(1) == .Some("--ask"))
             return if ended is .Some(_) { 0 } else { 1 }
         }
         let s = App.start(folder())

@@ -19,7 +19,8 @@ priv const TOOLS: str = r#"[
 ]"#
 
 /// Answers messages, one a line, until the other side closes the input.
-pub fn serve(folder: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+pub fn serve(folder: str, ask: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let g = Guest { ask }
     let held = std.bytes.Bytes.new()
     while true {
         let from_ = held.len()
@@ -30,7 +31,7 @@ pub fn serve(folder: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, st
             let line = std.text.from_utf8_lossy(held.view_of()[start..i])
             start = i + 1
             if line.trim().is_empty() { continue }
-            if reply_to(line, folder) is .Some(out) { std.sys.Stdio.write_out(std.bytes.of_str("$out\n"))? }
+            if reply_to(line, folder, mut g) is .Some(out) { std.sys.Stdio.write_out(std.bytes.of_str("$out\n"))? }
         }
         if start > 0 {
             let rest = std.bytes.Bytes.new()
@@ -41,7 +42,7 @@ pub fn serve(folder: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, st
 }
 
 /// The answer to one message, or nothing if it doesn't ask for one.
-fn reply_to(line: str, folder: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+fn reply_to(line: str, folder: str, mut g: Guest) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let read: Option<std.json.Value> = try std.json.decode_value_bytes(std.bytes.of_str(line), 200)
     let .Some(m) = read else { return .Some(refusal("null", -32700, "This isn't JSON")) }
     if !m.is_object() || member(m, "method").as_str() is .None {
@@ -51,6 +52,10 @@ fn reply_to(line: str, folder: str) -> Option<str> needs { std.sys.Fs, std.sys.P
     let .Some(asked) = m.get_view("id") else { return .None }
     let id = asked.to_owned().encode()
     let params = member(m, "params")
+    // Older clients give their name once, and newer ones with every message.
+    let who = text_of(member(params, "clientInfo"), "name")
+    if who.is_empty() { who = text_of(member(member(params, "_meta"), "io.modelcontextprotocol/clientInfo"), "name") }
+    if !who.trim().is_empty() { g.who = who }
     let version = text_of(member(params, "_meta"), "io.modelcontextprotocol/protocolVersion")
     if !version.is_empty() && !versions().contains(json_text(version)) {
         return .Some("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32022,\"message\":\"Unsupported protocol version\",\"data\":{\"supported\":${versions()},\"requested\":${json_text(version)}}}}")
@@ -71,7 +76,7 @@ fn reply_to(line: str, folder: str) -> Option<str> needs { std.sys.Fs, std.sys.P
             let name = text_of(params, "name")
             let args = member(params, "arguments")
             if !args.is_object() && !args.is_null() { return .Some(refusal(id, -32602, "The arguments must be an object")) }
-            let .Some((ok, text)) = use_tool(name, args, folder) else { return .Some(refusal(id, -32602, "Unknown tool: $name")) }
+            let .Some((ok, text)) = use_tool(name, args, folder, g) else { return .Some(refusal(id, -32602, "Unknown tool: $name")) }
             "{\"resultType\":\"complete\",\"content\":[{\"type\":\"text\",\"text\":${json_text(text)}}],\"isError\":${!ok}}"
         }
         _ => return .Some(refusal(id, -32601, "Method not found"))
@@ -90,7 +95,7 @@ priv fn refusal(id: str, code: i64, why: str) -> str {
 }
 
 /// Whether it worked and what to say, or nothing if there is no such tool.
-priv fn use_tool(name: str, args: std.json.Value, folder: str) -> Option<(bool, str)> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn use_tool(name: str, args: std.json.Value, folder: str, g: Guest) -> Option<(bool, str)> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let own = match name {
         "list_requests" | "get_request" | "send_saved_request" => true
         "send_request" | "save_request" => false
@@ -145,17 +150,39 @@ priv fn use_tool(name: str, args: std.json.Value, folder: str) -> Option<(bool, 
     if r.body.len() > 9_000_000 { return .Some((false, "The body is too large. It can be up to 9 MB.")) }
     let left = left_in("${r.url}\n${r.headers}")
     if own && !left.is_empty() { return .Some((false, "Not sent. {{${left[0]}}} has no value in this request. The user has to fill it in.")) }
+    let saved_as = if own { title.clone() } else { "" }
+    let decision = "sent, only reads"
+    if g.ask && !only_reads(r.method) {
+        match ask_user(question(g, saved_as, r)) {
+            .Yes => decision = "sent, the user said yes"
+            .No => {
+                let _ = log(folder, g, saved_as, r, "not sent, the user said no", 0)
+                return .Some((false, "Not sent. The user said no to this request. Don't try it another way. Ask the user what they want instead."))
+            }
+            .Silence => {
+                let _ = log(folder, g, saved_as, r, "not sent, no answer", 0)
+                return .Some((false, "Not sent. The user has to say yes to this request, and didn't answer in time."))
+            }
+        }
+    }
+    let (ok, text, status) = sent(r)
+    if g.ask && !log(folder, g, saved_as, r, decision, status) { text.push("\n\nTransfuse could not write this to its log.") }
+    .Some((ok, text))
+}
+
+/// Sends a request and waits for its reply: whether it worked, what to say and the status.
+priv fn sent(r: Request) -> (bool, str, i64) needs { std.sys.Process, std.sys.Clock } {
     let started: Option<Wire> = try Wire.start(r)
-    let .Some(w) = move started else { return .Some((false, "Could not start curl")) }
+    let .Some(w) = move started else { return (false, "Could not start curl", 0) }
     let waited: u64 = 0
     while !w.pump() {
-        if waited >= WAIT_MS { Wire.drop(move w); return .Some((false, "There was no complete reply within a minute.")) }
+        if waited >= WAIT_MS { Wire.drop(move w); return (false, "There was no complete reply within a minute.", 0) }
         std.sys.Clock.sleep(std.time.millis(5))
         waited += 5
     }
     let got = Wire.finish(move w)
-    if got.status == 0 { return .Some((false, got.error.clone())) }
-    .Some((true, told(got)))
+    if got.status == 0 { return (false, got.error.clone(), 0) }
+    (true, told(got), got.status)
 }
 
 /// A reply as text: the status line, the headers, an empty line and the body.
