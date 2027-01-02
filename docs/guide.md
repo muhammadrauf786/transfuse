@@ -399,6 +399,7 @@ Under a reply, choose how to show it. The request isn't sent again.
 - **Raw** is the text as the server sent it.
 - **Hex** shows the bytes: where each row starts, the bytes, and the letters among them. It also works for a reply that isn't text, such as an image. It shows the first 256 KB.
 - **Base64** shows the bytes as one long line of letters, to copy an image or another file into JSON or a web page. It works for replies up to 10 MB.
+- **From Base64** decodes a reply that is Base64 itself, and shows the text in it. JSON, XML and HTML in it are laid out. The button only shows when the reply is Base64 with text in it, up to 10 MB. Save still keeps the reply as it came.
 
 Click a field in an unfiltered JSON reply up to 1 MB to copy its path or value. For simple paths you can also filter the reply or click Variable and name a rule for future sends. Done closes the actions.
 

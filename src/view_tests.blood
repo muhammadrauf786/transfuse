@@ -1340,7 +1340,7 @@ test "a reply is shown laid out, as it came and as bytes" {
         r.w.invalidate()
         r.frame()
         assert r.s.reply.text == "{\n  \"a\": 1\n}"
-        let row = root_id().child("main").child("panes").child("answer").child("looks")
+        let row = looks_id()
         r.does(.Activate { id: row.child("Raw") })
         assert r.s.reply.text == body && r.s.raw is .None
         r.does(.Activate { id: row.child("Hex") })
@@ -1377,6 +1377,33 @@ test "a reply is shown laid out, as it came and as bytes" {
         assert r.s.reply.text == "AP8="
         tell(mut r.s, .Look(.Raw))
         assert r.s.reply.text.starts_with("This reply isn't text.")
+        // One that is Base64 itself can be read. What is in it isn't the reply, so it has no paths to pick.
+        let coded = "eyJhIjogIDF9"
+        let plain = looks_id().child("From Base64")
+        assert !r.has(plain)
+        let inner = transfuse.Reply { status: 200, head: "HTTP/1.1 200 OK\nContent-Type: text/plain\n", body: std.bytes.of_str(coded) }
+        tell(mut r.s, .Send)
+        r.s.arrived(inner)
+        r.s.keep_raw(std.bytes.of_str(coded))
+        assert r.s.reply.text == coded && r.has(plain)
+        r.does(.Activate { id: plain })
+        assert r.s.reply.text == "{\n  \"a\": 1\n}" && r.s.reply.lang == "json" && r.s.raw is .Some(raw) && raw == std.bytes.of_str(coded)
+        tell(mut r.s, .Act { which: .Reply, act: .Press { row: 1.0, col: 4.0, clicks: 1, extend: false }, pane: transfuse.Pane {} })
+        assert r.s.picked_json is .None
+        r.does(.Activate { id: looks_id().child("Base64") })
+        assert r.s.reply.text == "ZXlKaElqb2dJREY5"
+        // The choice waits while a reply isn't Base64.
+        r.does(.Activate { id: plain })
+        tell(mut r.s, .Send)
+        r.s.arrived(come)
+        r.s.keep_raw(std.bytes.of_str(body))
+        assert r.s.looks() is .Formatted && r.s.reply.text == "{\n  \"a\": 1\n}" && !r.has(plain)
+        tell(mut r.s, .Send)
+        r.s.arrived(inner)
+        r.s.keep_raw(std.bytes.of_str(coded))
+        assert r.s.looks() is .Decoded && r.s.reply.text == "{\n  \"a\": 1\n}"
+        tell(mut r.s, .Look(.Raw))
+        assert r.s.reply.text == coded && r.s.raw is .None
         // The setting says what it starts with.
         tell(mut r.s, .LayOut(false))
         assert r.s.looks() is .Raw
@@ -1385,6 +1412,8 @@ test "a reply is shown laid out, as it came and as bytes" {
         assert !r.s.has_looks()
     }
 }
+
+priv fn looks_id() -> ui.Id { root_id().child("main").child("panes").child("answer").child("looks") }
 
 priv fn page() -> ui.Id { pop_id("sharing").child("all") }
 priv fn box_at(i: u64) -> ui.Id { page().index(i).child("text").child("tick") }

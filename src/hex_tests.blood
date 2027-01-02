@@ -9,6 +9,20 @@ test "bytes are shown in rows" {
     assert text.contains("\n03fff0  00 00") && !text.contains("\n040000") && text.ends_with("The first 256 KB of 300.00 KB. Save keeps all of it.")
 }
 
+/// The text in a Base64 reply.
+priv fn base64_says(text: str) -> Option<str> {
+    if from_base64(std.bytes.of_str(text)) is .Some(b) { .Some(std.text.from_utf8_lossy(b)) } else { .None }
+}
+
+test "a reply in Base64 has text in it, or none" {
+    assert base64_says("eyJhIjogIDF9") == .Some("{\"a\":  1}") && base64_says("w6k=") == .Some("é") && base64_says("w6k") == .Some("é")
+    // Line breaks, the letters of tokens, and a JSON text.
+    assert base64_says(" eyJh\r\nIjogIDF9\n") == .Some("{\"a\":  1}") && base64_says("Pz8_Pj4-") == .Some("???>>>") && base64_says("\"Pz8\\/Pj4+\"") == .Some("???>>>")
+    for text in ["", "  ", "\"\"", "{\"a\":1}", "true", "null", "Ada Lovelace", "w6k=w6k=", "w6k===", "AP8Q", "AAAA", "eyJhI", "\"w6k="] { assert base64_says(text) is .None }
+    let big: Vec<u8> = std.bytes.of_str(std.text.repeat("eyJh", 2_500_001))
+    assert from_base64(big) is .None
+}
+
 test "Base64 has all of the bytes, or says why not" {
     assert base64_text([0u8, 255, 16]) == "AP8Q" && base64_text([]) == ""
     let big: Vec<u8> = std.bytes.Bytes.into_vec(std.bytes.Bytes.zeroed(10_000_001))

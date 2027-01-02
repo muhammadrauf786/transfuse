@@ -289,7 +289,7 @@ priv struct Asked { typed: str = "", full: str = "" }
 /// What the reply's status line shows.
 /// `rpc` is the answer of a gRPC call, such as `5 NOT_FOUND`.
 /// `loose` is a name in the body that had no value.
-pub struct Result { rpc: str, status: i64, micros: i64, bytes: u64, error: str, revision: u64, times: Vec<i64> = [], loose: str = "" }
+pub struct Result { rpc: str, status: i64, micros: i64, bytes: u64, error: str, revision: u64, times: Vec<i64> = [], loose: str = "", coded: bool = false }
 
 /// The last reply of a request that isn't open, for when the user goes back to it. `file` is the request as it was.
 priv struct Shelved {
@@ -2429,7 +2429,7 @@ priv fn App.settle(mut s: App, r: transfuse.Reply) {
     s.raw = .None
     s.dismiss_pick()
     s.replies += 1
-    s.result = .Some(Result { rpc: r.rpc.clone(), revision: s.sent_revision, status: r.status, micros: r.micros, bytes: r.size(), error: r.error.clone(), times: r.times.clone(), loose: std.mem.replace(mut s.loose, "") })
+    s.result = .Some(Result { rpc: r.rpc.clone(), revision: s.sent_revision, status: r.status, micros: r.micros, bytes: r.size(), coded: r.rpc.is_empty() && transfuse.from_base64(if r.raw.is_empty() { r.body } else { r.raw }) is .Some(_), error: r.error.clone(), times: r.times.clone(), loose: std.mem.replace(mut s.loose, "") })
     s.reply_head = transfuse.Code.of(r.head.replace("\r\n", "\n").trim(), "headers", false)
     s.show_sent(r.sent)
     // Its events are on show already.
@@ -2483,7 +2483,7 @@ priv fn App.act(mut s: App, which: Which, act: transfuse.Act, pane: transfuse.Pa
     if which is .Reply && (act is .Key { .. } || act is .Drag { .. } || act is .Fold { .. }) { s.dismiss_pick() }
     if which is .Reply && act is .Press { row, col, .. } {
         s.dismiss_pick()
-        if s.has_looks() && s.filter.trim().is_empty() && s.reply.lang == "json" {
+        if s.has_looks() && !(s.looks() is .Decoded) && s.filter.trim().is_empty() && s.reply.lang == "json" {
             // Code.at rounds to the nearest caret. Pick the character under the pointer.
             s.picked_json = json_pick(s.reply.text, s.reply.at(row, col - 0.5))
         }
@@ -2743,7 +2743,14 @@ pub fn App.has_looks(s: App) -> bool {
 }
 
 /// How the reply is shown. The setting counts until the user chooses something else.
-pub fn App.looks(s: App) -> transfuse.Look { s.look ?? if s.choices.laid { .Formatted } else { .Raw } }
+pub fn App.looks(s: App) -> transfuse.Look {
+    let first: transfuse.Look = if s.choices.laid { .Formatted } else { .Raw }
+    let look = s.look ?? first
+    if look is .Decoded && !s.has_base64() { first } else { look }
+}
+
+/// Whether the reply is Base64 with text in it.
+pub fn App.has_base64(s: App) -> bool { s.result is .Some(r) && r.coded }
 
 /// Shows the body of a reply.
 priv fn App.put_reply(mut s: App, r: transfuse.Reply) {
@@ -2752,6 +2759,10 @@ priv fn App.put_reply(mut s: App, r: transfuse.Reply) {
     if look is .Base64 && r.rpc.is_empty() {
         s.reply = transfuse.Code.of(transfuse.base64_text(if r.raw.is_empty() { r.body } else { r.raw }), "base64", false)
         return
+    }
+    if look is .Decoded && r.rpc.is_empty() && transfuse.from_base64(if r.raw.is_empty() { r.body } else { r.raw }) is .Some(body) {
+        // What the server said about the reply isn't about the text in it.
+        if (transfuse.Reply { status: 200, body }).readable_as(true, s.choices.indent) is .Some((text, lang)) { s.reply = transfuse.Code.of(text, lang, false); return }
     }
     if look is .Hex && r.rpc.is_empty() {
         let w = s.room_w

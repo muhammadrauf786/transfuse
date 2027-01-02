@@ -1,12 +1,12 @@
-/// The bytes of a reply as numbers, for the Hex view, or as letters, for Base64.
+/// The bytes of a reply as numbers, for the Hex view, or as letters, for Base64. Also the text in a reply that is Base64.
 namespace transfuse
 
 /// How a reply is shown.
 @derive(Copy, Eq)
-pub enum Look { Formatted, Raw, Hex, Base64 }
+pub enum Look { Formatted, Raw, Hex, Base64, Decoded }
 
-/// Whether it shows the bytes as they came, and not the text in them.
-pub fn Look.of_bytes(look: Look) -> bool { look is .Hex || look is .Base64 }
+/// Whether it is made from the bytes as they came, and not from the text in them.
+pub fn Look.of_bytes(look: Look) -> bool { look is .Hex || look is .Base64 || look is .Decoded }
 
 /// The Base64 of a longer reply would only slow the window down. It isn't cut off, since part of it is no use.
 priv const BASE64_MAX: u64 = 10_000_000
@@ -15,6 +15,39 @@ pub fn base64_text(body: Vec<u8>) -> str {
     if body.len() > BASE64_MAX { return "Base64 shows replies up to 10 MB. This one has ${size_text(body.len())}. Click Save to keep it as a file." }
     std.enc.base64_str(body, .Standard)
 }
+
+/// The text in a reply that is Base64, or nothing if it isn't Base64 or has no text in it.
+/// It can have line breaks, `-` and `_` as in tokens, no `=` at the end, or quotes around it as in JSON.
+pub fn from_base64(body: [u8]) -> Option<Vec<u8>> {
+    if body.len() > BASE64_MAX { return .None }
+    let (at, end) = (0u64, body.len())
+    while at < end && is_space(body[at]) { at += 1 }
+    while end > at && is_space(body[end - 1]) { end -= 1 }
+    let quoted = end - at > 1 && body[at] == 34 && body[end - 1] == 34
+    if quoted { at += 1; end -= 1 }
+    let letters: Vec<u8> = []
+    let ends: u64 = 0
+    while at < end {
+        let c = body[at]
+        at += 1
+        if is_space(c) { continue }
+        // JSON can have `\/` for `/`.
+        if quoted && c == 92 && at < end && body[at] == 47 { continue }
+        if c == 61 { ends += 1; continue }
+        let known = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 43 || c == 47 || c == 45 || c == 95
+        if !known || ends > 0 { return .None }
+        letters.push(if c == 45 { 43 } else if c == 95 { 47 } else { c })
+    }
+    if letters.is_empty() || letters.len() % 4 == 1 || ends > 2 { return .None }
+    while letters.len() % 4 != 0 { letters.push(61) }
+    let out: Option<Vec<u8>> = try std.enc.base64_decode_vec(letters, .Standard)
+    let out = out?
+    // Words such as `true` are Base64 too, but the bytes in them are no text.
+    for b in out { if b < 32 && !is_space(b) { return .None } }
+    if (try std.text.from_utf8_slice(out)) is .Ok(_) { .Some(out) } else { .None }
+}
+
+priv fn is_space(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) }
 
 /// More than this would only slow the window down.
 priv const HEX_MAX: u64 = 262_144

@@ -8,6 +8,7 @@ Transfuse 0.38.0 is faster when you send many requests: they share a connection,
 
 - **0.38.0:** Send several requests of a folder at a time with `transfuse run Shop --parallel 8`. The results still show in order. A request with a script or a value to save waits for the ones before it, and the ones after it wait for it. Before, a run always sent one request after another. Thanks to robbyklein for the idea.
 - **0.38.0:** Put the list in your own order. Click Sort beside Search, choose My own order, and drag requests and folders up or down. Runs, `transfuse run` and AI tools use that order too. Imported collections keep the order they had in Postman, Bruno or OpenAPI. The order is in a file named `.order` beside your requests, so you can share it with git. Before, the list was always sorted by name, and only the Runner had another order.
+- **0.38.1:** Read a reply that is Base64. Click From Base64 under the reply, beside Base64, to see the text in it, with JSON, XML and HTML laid out. The button only shows when the reply is Base64 with text in it. Before, the app could only turn a reply into Base64, so such a reply was encoded a second time. Thanks to ddatsh for the report.
 
 ### Changed
 

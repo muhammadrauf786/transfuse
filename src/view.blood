@@ -1417,7 +1417,7 @@ priv fn answer(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
         return
     }
     let pin = s.can_pin()
-    let separate = pin && (foot == 0.0 || w < 410.0)
+    let separate = pin && (foot == 0.0 || w < if s.has_base64() { 500.0 } else { 410.0 })
     let picked = foot > 0.0 && s.picked_json is .Some(_)
     let room = h - notice - foot - comparison - (if picked { 62.0 } else { 0.0 }) - if separate { LOOKS_H } else { 0.0 }
     pane(p, mut v, "code", s.code(s.shown()), s.shown(), w, std.num.max(room, 0.0), s.mono())
@@ -1429,7 +1429,8 @@ priv fn answer(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
     }
     if foot == 0.0 { return }
     v.row("looks", ui.Box { h: .Fixed(foot), gap: 4.0, align: .Center, style: v.style(ui.Style { bg: .Some(rgb(p.panel)), pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v =>
-        for (label, look) in [("Formatted", transfuse.Look.Formatted), ("Raw", transfuse.Look.Raw), ("Hex", transfuse.Look.Hex), ("Base64", transfuse.Look.Base64)] {
+        for (label, look) in [("Formatted", transfuse.Look.Formatted), ("Raw", transfuse.Look.Raw), ("Hex", transfuse.Look.Hex), ("Base64", transfuse.Look.Base64), ("From Base64", transfuse.Look.Decoded)] {
+            if look is .Decoded && !s.has_base64() { continue }
             let on = s.looks() == look
             let st = v.style(ui.Style {
                 color: .Some(rgb(if on { p.ink } else { p.quiet })), bg: .Some(rgb(if on { p.edge } else { p.panel }))
